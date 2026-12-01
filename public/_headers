@@ -1,0 +1,5 @@
+/*
+  Referrer-Policy: same-origin
+  X-Content-Type-Options: nosniff
+  Permissions-Policy: camera=(self), microphone=()
+  X-Frame-Options: SAMEORIGIN
