@@ -70,12 +70,25 @@ function desk(s){
     cards:s.cards.map(c=>({...c,name:must(s.users,c.author).name})).reverse(),
     users:s.users.map(({id,name,age,last})=>({id,name,age,last})),polls:s.polls.map(q=>summary(s,q)).reverse()};
 }
-const admins=new Set(['desk','userEdit','topicAdd','topicToggle','approve','displayCard','pollCreate','close','publish','displayPoll','idle','notice','unnotice','color']);
+const admins=new Set(['desk','resetActivity','cleanActivity','userEdit','topicAdd','topicToggle','approve','displayCard','pollCreate','close','publish','displayPoll','idle','notice','unnotice','color']);
 const privateUser=new Set(['post','vote']);
 const key='event-authenticated-v2';
+const initialActivity='original';
+const currentActivity=s=>s.activity||initialActivity;
+const photoPrefix=activity=>activity===initialActivity?'photos/':'activity-photos/'+activity+'/';
+const readActions=new Set(['board','view','desk','image']);
+
+// Purge only the retired activity's namespace. A retry also removes orphaned uploads.
+async function deletePhotoBatch(store,activity){
+  const {blobs}=await store.list({prefix:photoPrefix(activity)});
+  const batch=blobs.slice(0,20);
+  await Promise.all(batch.map(blob=>store.delete(blob.key)));
+  return blobs.length<=batch.length;
+}
 async function run(store,secret,token,act,p){
   const auth=identity(token,secret);
   let encoded=null;
+  let stagedPhoto=null;
   if(act==='logout')return {token:'',data:true};
   if(act==='adminLogin'){
     if(!equal(secret,str(p.password,512)))fail('관리자 비밀번호를 확인해 주세요.',401);
@@ -84,18 +97,42 @@ async function run(store,secret,token,act,p){
   if(admins.has(act)&&auth?.who!=='admin')fail('관리자 로그인이 필요합니다.',401);
   for(let attempt=0;attempt<16;attempt++){
     const old=await store.getWithMetadata(key,{type:'json'}), s=old?.data||fresh();
+    const activity=currentActivity(s);
+    if(stagedPhoto && stagedPhoto.activity!==activity){
+      await store.delete(stagedPhoto.key);
+      fail('활동이 변경되었습니다. 새 활동에 다시 가입해 주세요.',409);
+    }
+    if(!readActions.has(act) && (p.activity||initialActivity)!==activity)
+      fail('활동이 변경되었습니다. 현재 화면을 새로고침해 주세요.',409);
     const user=s.users.find(u=>u.id===auth?.who&&u.ver===auth.version);
     if(privateUser.has(act)&&!user)fail('다시 로그인해 주세요.',401);
     const data=true;
     let session;
     switch(act){
       case 'board': return {data:board(s)};
-      case 'view': return {data:user?view(s,user):{me:null}};
-      case 'desk': return {data:desk(s)};
+      case 'view': return {data:{...(user?view(s,user):{me:null}),activity}};
+      case 'desk': return {data:{...desk(s),activity,revision:old?.etag||'empty',cleanupPending:Boolean(s.cleanup)}};
+      case 'resetActivity':{
+        if(s.cleanup)fail('먼저 이전 사진 정리를 완료해 주세요.',409);
+        if(p.confirm!=='초기화')fail('확인란에 초기화를 입력해 주세요.');
+        if(p.revision!==(old?.etag||'empty'))fail('확인하는 동안 기록이 변경되었습니다. 새로고침한 뒤 다시 확인해 주세요.',409);
+        const next={...fresh(),activity:randomUUID(),cleanup:activity};
+        const saved=await store.setJSON(key,next,old?{onlyIfMatch:old.etag}:{onlyIfNew:true});
+        if(!saved.modified)fail('기록이 변경되었습니다. 새로고침한 뒤 다시 확인해 주세요.',409);
+        return {data:{activity:next.activity}};
+      }
+      case 'cleanActivity':{
+        if(!s.cleanup)return {data:{done:true}};
+        if(!(await deletePhotoBatch(store,s.cleanup)))return {data:{done:false}};
+        delete s.cleanup;
+        const saved=await store.setJSON(key,s,{onlyIfMatch:old.etag});
+        if(saved.modified)return {data:{done:true}};
+        continue;
+      }
       case 'image':{
         const c=must(s.cards,p.id);
         if(!c.photo||(auth?.who!=='admin'&&!(c.approved&&s.board.kind==='card'&&s.board.id===c.id)))fail('표시할 사진이 없습니다.',404);
-        const bytes=await store.get('photos/'+c.photo,{type:'arrayBuffer'});
+        const bytes=await store.get(photoPrefix(activity)+c.photo,{type:'arrayBuffer'});
         if(!bytes)fail('사진을 찾을 수 없습니다.',404);
         return {image:bytes};
       }
@@ -131,7 +168,10 @@ async function run(store,secret,token,act,p){
           const bytes=Buffer.from(p.photo.slice(23),'base64');
           if(bytes[0]!==255||bytes[1]!==216||bytes[2]!==255)fail('사진 파일을 확인해 주세요.');
           photo=hash(bytes).toString('hex');
-          if(!attempt)await store.set('photos/'+photo,bytes,{onlyIfNew:true});
+          if(!stagedPhoto){
+            stagedPhoto={activity,key:photoPrefix(activity)+photo};
+            await store.set(stagedPhoto.key,bytes,{onlyIfNew:true});
+          }
         }
         s.cards.push({id:p.id,author:user.id,topic:p.topic,text,photo,approved:false});break;
       }

@@ -10,7 +10,7 @@ const topicName=id=>state.topics?.find(t=>t.id===id)?.title||'';
 const tag=i=>i<26?String.fromCharCode(65+i):String(i+1);
 const msg=s=>{const n=$('#toast');n.textContent=s;clearTimeout(timer);timer=setTimeout(()=>n.textContent='',4200)};
 async function call(act,p={}){
-  const res=await fetch(api,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({act,p}),cache:'no-store'});
+  const res=await fetch(api,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({act,p:{activity:state.activity,...p}}),cache:'no-store'});
   const data=await res.json().catch(()=>({error:'서버 연결을 확인해 주세요.'}));
   if(!res.ok){const e=new Error(data.error);e.status=res.status;throw e}return data.data;
 }
@@ -69,13 +69,15 @@ function participant(){
 }
 
 
-const panels={mail:'도착한 엽서',topics:'엽서 주제',polls:'투표 관리',notices:'공지사항',cheer:'응원 색상',users:'참가자 관리'};
+const panels={mail:'도착한 엽서',archive:'엽서·사진 백업',topics:'엽서 주제',polls:'투표 관리',notices:'공지사항',cheer:'응원 색상',users:'참가자 관리',reset:'새 활동 시작'};
 function adminPage(){
   account();
   if(!admin){root.innerHTML=`<section class="panel stack wrap"><h2>관리자 로그인</h2><form id="adminLogin" class="stack">${field('password','관리자 비밀번호','password','','required autocomplete="current-password"')}<button class="primary">입장하기</button></form></section>`;return}
   root.innerHTML=`<div class="between adminTop"><h1>운영자 우편함</h1><div class="row">${btn('reload','새로고침')}<a class="button" href="/screen" target="_blank" rel="noopener">전광판 열기</a>${btn('idle','전광판 대기 화면')}</div></div><div class="admin"><nav class="menu">${Object.entries(panels).map(([k,n])=>btn('section',n,k===section?'active':'',k)).join('')}</nav><section class="panel stack"><h2>${panels[section]}</h2>${adminContent()}</section></div>`;
 }
 function adminContent(){
+  if(section==='reset')return resetPanel();
+  if(section==='archive')return archivePanel();
   if(section==='mail')return state.cards.map(c=>`<article class="item stack"><div class="between"><b>${esc(topicName(c.topic))}</b><small>${c.approved?'승인 완료':'확인 대기'} · ${esc(c.name)}</small></div><p>${esc(c.text)}</p>${c.photo?`<img loading="lazy" src="${api}?admin=1&id=${c.id}" alt="첨부 사진">`:''}<div class="row">${c.approved?'':btn('approve','승인만 하기','',c.id)}${btn('displayCard','전광판에 띄우기','primary',c.id)}</div></article>`).join('')||'<p>참가자의 엽서가 도착하면 여기에 표시됩니다.</p>';
   if(section==='topics')return `<form id="topicAdd" class="stack">${field('title','새 주제','text','','required maxlength="50"')}<button>주제 추가</button></form>${state.topics.map(t=>`<div class="item between"><span>${esc(t.title)} · ${t.open?'접수 중':'마감'}</span>${btn('toggle',t.open?'접수 종료':'다시 열기','',t.id)}</div>`).join('')}`;
   if(section==='polls'){
@@ -117,7 +119,12 @@ async function refresh(force=false){
     adminPage();return;
   }
   const prev=state;state=await call('view');
-  if(!state.me&&prev.me&&page==='camera')stopCam();
+  if(!state.me && prev.me){
+    if(page==='camera')stopCam();
+    if(page==='cheer'&&document.fullscreenElement)await document.exitFullscreen().catch(()=>{});
+    page='home';draftPhoto='';shot='';photoTask=null;seenNotice='';$('#noticePop').textContent='';
+    if(state.activity!==prev.activity)authTab='join';
+  }
   if(force||!prev.me!==!state.me)participant();
   else if(state.me){
     if(page==='cheer'&&$('.cheer'))$('.cheer').style.background=state.color;
@@ -138,12 +145,14 @@ async function navigate(dest){
   if(dest==='cheer'){msg('화면을 누르면 응원 모드를 종료합니다.');await document.documentElement.requestFullscreen?.().catch(()=>{})}
 }
 async function click(a,id){
+  if(a==='buildArchive'&&mode==='admin'&&admin){await downloadArchive();return}
   if(a==='loginTab'||a==='joinTab'){authTab=a==='loginTab'?'login':'join';participant();return}
   if(a==='home'||Object.hasOwn(names,a)){await navigate(a);return}
-  if(a==='section'){section=id;await refresh();return}
+  if(a==='resumeCleanup'){await finishCleanup();return}
+  if(a==='section'){if(id!==section)clearArchiveDownload();section=id;await refresh();return}
   if(a==='fullscreen'){await document.documentElement.requestFullscreen?.();return}
   if(a==='reload'){await refresh(true);return}
-  if(a==='logout'){stopCam();await call('logout',{admin:mode==='admin'});page='home';await refresh(true);return}
+  if(a==='logout'){clearArchiveDownload();stopCam();await call('logout',{admin:mode==='admin'});page='home';await refresh(true);return}
   if(a==='retake'){await startCam();return}
   if(a==='capture'){
     const v=$('#video');if(!v?.videoWidth)throw Error('카메라가 준비되면 촬영해 주세요.');
@@ -162,6 +171,14 @@ async function click(a,id){
 }
 async function submit(f){
   const d=Object.fromEntries(new FormData(f));
+  if(f.id==='resetActivity'){
+    if(!confirm('현재 활동 데이터를 삭제하고 새 활동을 시작할까요?'))return;
+    const result=await call('resetActivity',{confirm:d.confirm,revision:state.revision});
+    clearArchiveDownload();adminTopic='';state.activity=result.activity;
+    await refresh(true);
+    await finishCleanup();
+    return;
+  }
   if(f.id==='auth'){await call(authTab,d);page='home';await refresh(true);return}
   if(f.id==='adminLogin'){await call('adminLogin',d);await refresh();return}
   if(f.id==='post'){
@@ -199,6 +216,194 @@ document.addEventListener('change',async e=>{
     finally{if(task===photoTask)photoTask=null}
   }
 });
+// ZIP32 with stored entries. Photos are already JPEG-compressed.
+// Keep individual entries as Blobs so a large archive never needs one contiguous buffer.
+class PostcardZip {
+  constructor(date) {
+    this.date = date;
+    this.parts = [];
+    this.directory = [];
+    this.size = 0;
+    this.directorySize = 0;
+    this.encoder = new TextEncoder();
+  }
+  async add(path, blob) {
+    const name = this.encoder.encode(path);
+    const nextSize = this.size + 30 + name.length + blob.size;
+    const nextDirectory = this.directorySize + 46 + name.length;
+    if (nextSize + nextDirectory + 22 >= 0xffffffff || this.directory.length >= 65534) {
+      throw Error('자료가 단일 ZIP의 크기 한도를 초과했습니다.');
+    }
+    const crc = await postcardCrc(blob);
+    const local = new DataView(new ArrayBuffer(30 + name.length));
+    const central = new DataView(new ArrayBuffer(46 + name.length));
+    local.setUint32(0, 0x04034b50, true);
+    central.setUint32(0, 0x02014b50, true);
+    central.setUint16(4, 20, true);
+    const date = this.date;
+    const dosTime = (date.getHours() << 11) | (date.getMinutes() << 5) | (date.getSeconds() >> 1);
+    const dosDate = ((date.getFullYear() - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate();
+    for (const [header, base] of [[local, 4], [central, 6]]) {
+      header.setUint16(base, 20, true);
+      header.setUint16(base + 2, 0x0800, true);
+      header.setUint16(base + 6, dosTime, true);
+      header.setUint16(base + 8, dosDate, true);
+      header.setUint32(base + 10, crc, true);
+      header.setUint32(base + 14, blob.size, true);
+      header.setUint32(base + 18, blob.size, true);
+      header.setUint16(base + 22, name.length, true);
+    }
+    central.setUint32(42, this.size, true);
+    new Uint8Array(local.buffer).set(name, 30);
+    new Uint8Array(central.buffer).set(name, 46);
+    this.parts.push(local.buffer, blob);
+    this.directory.push(central.buffer);
+    this.size = nextSize;
+    this.directorySize = nextDirectory;
+  }
+  finish() {
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true);
+    end.setUint16(8, this.directory.length, true);
+    end.setUint16(10, this.directory.length, true);
+    end.setUint32(12, this.directorySize, true);
+    end.setUint32(16, this.size, true);
+    return new Blob([...this.parts, ...this.directory, end.buffer], {type: 'application/zip'});
+  }
+}
+const postcardCrcTable = Uint32Array.from({length:256}, (_, byte) => {
+  for (let bit = 0; bit < 8; bit++) byte = (byte >>> 1) ^ ((byte & 1) ? 0xedb88320 : 0);
+  return byte >>> 0;
+});
+async function postcardCrc(blob) {
+  let crc = 0xffffffff;
+  const reader = blob.stream().getReader();
+  try {
+    while (true) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      for (const byte of value) crc = (crc >>> 8) ^ postcardCrcTable[(crc ^ byte) & 255];
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+function archiveCsvCell(value) {
+  let text = String(value);
+  if (/^[\s\uFEFF]*[=+@-]|^[\t\r\n]/.test(text)) text = "'" + text;
+  return '"' + text.replaceAll('"','""') + '"';
+}
+async function fetchPostcardPhoto(id) {
+  const url = api + '?admin=1&id=' + encodeURIComponent(id);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const response = await fetch(url, {cache:'no-store', credentials:'same-origin',signal:AbortSignal.timeout(30000)});
+      if (response.status === 401 || response.status === 403) throw Error('관리자 로그인을 다시 확인해 주세요.');
+      if (!response.ok || !response.headers.get('content-type')?.startsWith('image/jpeg')) throw Error('첨부 사진을 받을 수 없습니다.');
+      const blob = await response.blob();
+      const bytes = new Uint8Array(await blob.slice(0,3).arrayBuffer());
+      if (bytes[0] !== 255 || bytes[1] !== 216 || bytes[2] !== 255) throw Error('첨부 사진 파일을 확인할 수 없습니다.');
+      return blob;
+    } catch (e) {
+      if (attempt === 2) throw e;
+      await new Promise(resolve=>setTimeout(resolve,400*(attempt+1)));
+    }
+  }
+}
+async function makePostcardArchive(desk, loadPhoto, progress, now=new Date(), full=false) {
+  const cards = [...desk.cards].reverse(); // desk lists newest first
+  if (!full && !cards.length) throw Error('아직 접수된 엽서가 없습니다.');
+  const topics = new Map(desk.topics.map(t=>[t.id,t.title]));
+  const totalPhotos = cards.filter(c=>c.photo).length;
+  const zip = new PostcardZip(now);
+  if(full){
+    const activity={exportedAt:now.toISOString(),participants:desk.users.map(u=>u.name),topics:desk.topics,notices:desk.notices,polls:desk.polls,color:desk.color,board:desk.board};
+    await zip.add('활동기록.json',new Blob([JSON.stringify(activity,null,2)]));
+    const csvFile=async (path,rows)=>zip.add(path,new Blob(['\uFEFF',rows.map(row=>row.map(archiveCsvCell).join(',')).join('\r\n')]));
+    await csvFile('참가자.csv',[['이름'],...desk.users.map(u=>[u.name])]);
+    await csvFile('공지목록.csv',[['공지·예약 시각(한국 시간)','내용'],...desk.notices.map(n=>[new Date(n.at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}),n.text])]);
+    await csvFile('투표결과.csv',[['투표 제목','상태','후보','엽서·선택지','득표','당선자'],...desk.polls.flatMap(q=>q.options.map((o,i)=>[q.title,phase(q),tag(i),o.text,o.count,o.name||'']))]);
+  }
+  const rows = [];
+  let photoCount = 0;
+  for (const [index, card] of cards.entries()) {
+    const number = index + 1;
+    const row = {number, id:card.id, topic:topics.get(card.topic)??card.topic, name:card.name, text:card.text,
+      status:card.approved?'승인 완료':'확인 대기', photo:''};
+    if (card.photo) {
+      progress('사진을 모으고 있습니다. '+(photoCount+1)+' / '+totalPhotos+'장');
+      row.photo = 'photos/'+String(number).padStart(5,'0')+'.jpg';
+      try { await zip.add(row.photo, await loadPhoto(card.id)); }
+      catch(e){throw Error(number+'번 엽서 사진을 담지 못했습니다. '+e.message+' 다시 시도해 주세요.')}
+      photoCount++;
+    }
+    rows.push(row);
+  }
+  const labels = ['엽서 번호','엽서 ID','주제','작성자','엽서 내용','승인 상태','사진 파일'];
+  const csv = [labels,...rows.map(r=>[r.number,r.id,r.topic,r.name,r.text,r.status,r.photo])]
+    .map(row=>row.map(archiveCsvCell).join(',')).join('\r\n');
+  await zip.add('엽서목록.csv',new Blob(['\uFEFF',csv,'\r\n']));
+  const metadata = {exportedAt:now.toISOString(),cardCount:rows.length,photoCount,cards:rows};
+  await zip.add('postcards.json',new Blob([JSON.stringify(metadata,null,2)]));
+  const tiles = rows.map(r=>'<article><header><b>'+r.number+' · '+esc(r.topic)+'</b><span>'+esc(r.status)+'</span></header><p>'+esc(r.text)+'</p>'+(r.photo?'<a href="'+r.photo+'"><img loading="lazy" src="'+r.photo+'" alt="첨부 사진"></a>':'')+'<footer>'+esc(r.name)+'</footer></article>');
+  const title='UNIT 특급 우체국 엽서 모음';
+  const html='<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>'+title+'</title><style>*{box-sizing:border-box}body{margin:0;background:#f6f2e9;color:#263a34;font:17px/1.6 system-ui,sans-serif}main{max-width:1100px;margin:auto;padding:28px}h1{color:#78243a;margin-bottom:0}section{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(290px,100%),1fr))}article{background:#fffdf8;border:1px solid #d9ccba;border-radius:12px;padding:20px;break-inside:avoid}header{display:flex;justify-content:space-between;gap:8px}header span,footer{font-size:.85rem;color:#584d43}article p{white-space:pre-wrap;overflow-wrap:anywhere}img{max-width:100%;max-height:350px}footer{margin-top:10px}</style><main><h1>'+title+'</h1><p>'+esc(fmt(now.getTime()))+' (한국 시간) 기준 · 엽서 '+rows.length+'건 · 첨부 사진 '+photoCount+'장</p><section>'+tiles.join('')+'</section></main></html>';
+  await zip.add('엽서모음.html',new Blob([html]));
+  return {blob:zip.finish(),cardCount:rows.length,photoCount};
+}
+let archiveDownload = null;
+function clearArchiveDownload() {
+  if (archiveDownload) URL.revokeObjectURL(archiveDownload.url);
+  archiveDownload = null;
+}
+function resetPanel(){
+  if(state.cleanupPending)return '<p>활동 기록이 초기화되었습니다. 이전 사진 파일 정리를 마쳐 주세요.</p>'+btn('resumeCleanup','사진 정리 계속하기','primary');
+  return '<div class="item stack"><h3>현재 활동 백업</h3><p>참가자 '+state.users.length+'명 · 엽서 '+state.cards.length+'건 · 첨부 사진 '+state.cards.filter(c=>c.photo).length+'장 · 공지 '+state.notices.length+'건 · 투표 '+state.polls.length+'건</p>'+archivePanel(true)+'</div>'+
+    '<form id="resetActivity" class="item stack"><h3>활동 데이터 초기화</h3><p>참가자 계정, 엽서·사진, 공지·예약, 투표·결과와 추가한 주제를 삭제합니다. 전광판은 대기 화면으로 돌아갑니다. 필요한 백업을 먼저 저장하세요.</p>'+
+    '<label>확인을 위해 ‘초기화’를 입력해 주세요.<input name="confirm" autocomplete="off" required pattern="초기화"></label><button class="primary">초기화하고 새 활동 시작</button></form>';
+}
+async function finishCleanup(){
+  try{
+    let result;
+    do{result=await call('cleanActivity')}while(!result.done);
+    await refresh(true);
+    msg('이전 활동 기록과 사진을 정리했습니다. 새 활동을 시작할 수 있습니다.');
+  }catch(e){
+    await refresh(true);
+    throw Error('사진 정리 상태를 확인하고 필요하면 계속하기를 눌러 주세요. '+e.message);
+  }
+}
+function archivePanel(full=false) {
+  return (full?'<p>엽서와 사진, 참가자 이름, 공지·예약, 주제와 투표별 집계를 함께 저장합니다.</p>':'<p>지금까지 접수된 모든 엽서와 첨부 사진을 한 파일에 담습니다. 승인 대기 중인 엽서도 포함합니다.</p>')+
+    btn('buildArchive',full?'활동 백업 ZIP 만들기':'전체 엽서·사진 ZIP 만들기','primary')+
+    '<p id="archiveStatus" role="status"></p><div id="archiveLink">'+
+    (archiveDownload?'<a class="button" href="'+archiveDownload.url+'" download="'+archiveDownload.name+'">백업 ZIP 저장</a>':'')+
+    '</div><small>압축을 풀고 엽서모음.html을 열면 글과 사진을 함께 볼 수 있습니다.</small>';
+}
+async function downloadArchive() {
+  const button = document.querySelector('[data-a="buildArchive"]');
+  button.disabled = true;
+  clearArchiveDownload();
+  const status = document.querySelector('#archiveStatus');
+  const linkBox = document.querySelector('#archiveLink');
+  linkBox.replaceChildren();
+  status.textContent='최신 엽서 목록을 확인하고 있습니다.';
+  try {
+    const desk = await call('desk');
+    const now = new Date();
+    const full=section==='reset';
+    const {blob,cardCount,photoCount} = await makePostcardArchive(desk,fetchPostcardPhoto,s=>{status.textContent=s},now,full);
+    const localStamp = new Date(now.getTime()+9*60*60*1000).toISOString().slice(0,19).replace(/[T:]/g,'-');
+    archiveDownload = {url:URL.createObjectURL(blob),name:(full?'UNIT_활동백업_':'UNIT_엽서사진_')+localStamp+'.zip'};
+    const link = document.createElement('a');
+    link.className='button';link.href=archiveDownload.url;link.download=archiveDownload.name;link.textContent='백업 ZIP 저장';
+    linkBox.append(link);
+    status.textContent='엽서 '+cardCount+'건과 사진 '+photoCount+'장을 담았습니다. 아래 버튼을 눌러 저장하세요.';
+  } catch(e) {status.textContent=e.message;}
+  finally {button.disabled=false;}
+}
+
 if(mode==='screen')document.body.classList.add('boardBody');
 let syncing=false;
 async function tick(first=false){
