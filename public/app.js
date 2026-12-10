@@ -15,7 +15,8 @@ async function call(act,p={}){
   if(!res.ok){const e=new Error(data.error);e.status=res.status;throw e}return data.data;
 }
 const icons={mail:'<rect x="2" y="5" width="20" height="14" rx="2"/><path d="m3 6 9 7 9-7"/>',poll:'<path d="M4 12h16l2 8H2zM8 15h8M7 8l4-5 5 4-4 5z"/>',camera:'<path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/>',cheer:'<path d="m7 21 4-9 3 1-4 9zM11 12l-2-5 4 1 1-5 3 4 4-2-2 5 2 2-7 1z"/>'};
-const names={mail:'엽서 보내기',poll:'투표하기',camera:'사진 찍기',cheer:'응원 모드'};
+icons.gallery='<path d="M2 8h7l2 2h11v10H2zM5 8V4h14v6"/>';
+const names={gallery:'엽서 모아보기',mail:'엽서 보내기',poll:'투표하기',camera:'사진 찍기',cheer:'응원 모드'};
 const hero=`<section class="hero"><p>2026년 은행유스센터<br>참여자치기구 연말발표회</p><h1>UNIT 우체국<br> 특급 우편</h1></section>`;
 function auth(){
   const join=authTab==='join';
@@ -30,7 +31,7 @@ function home(){
 }
 function topicOptions(){return (state.topics||[]).map(t=>`<option value="${esc(t.id)}" ${t.open?'':'disabled'}>${esc(t.title)}${t.open?'':' · 마감'}</option>`).join('')}
 function mail(){
-  return `<form id="post" class="stack"><label>엽서 주제<select name="topic" required>${topicOptions()}</select></label><label>전하고 싶은 이야기<textarea name="text" required placeholder="오늘 기억에 남은 순간을 들려주세요."></textarea></label><small id="count">0 / 100자</small><label>사진 첨부<input name="image" type="file" accept="image/*"></label><img id="photoPreview" class="preview" alt="첨부할 사진" hidden><small>보낸 글과 사진은 관리자가 확인한 후 전광판에 소개할 수 있습니다.</small><button class="primary" ${state.topics.some(t=>t.open)?'':'disabled'}>엽서 보내기</button></form>`;
+  return `<form id="post" class="stack"><label>엽서 주제<select name="topic" required>${topicOptions()}</select></label><label>전하고 싶은 이야기<textarea name="text" required placeholder="오늘 기억에 남은 순간을 들려주세요."></textarea></label><small id="count">0 / 100자</small><label>사진 첨부<input name="image" type="file" accept="image/*"></label><img id="photoPreview" class="preview" alt="첨부할 사진" hidden><small>승인된 글과 사진은 참가자 엽서 모아보기와 전광판에 공개됩니다.</small><button class="primary" ${state.topics.some(t=>t.open)?'':'disabled'}>엽서 보내기</button></form>`;
 }
 const phase=q=>({open:'투표 중',closed:'투표 마감',published:'결과 발표'}[q.phase]);
 function result(q){
@@ -65,7 +66,7 @@ function account(){
 function participant(){
   account();if(!state.me){root.innerHTML=auth();return}if(page==='home'){root.innerHTML=home();return}
   if(page==='cheer'){root.innerHTML=`<div class="cheer" role="button" tabindex="0" aria-label="응원 모드 종료" data-a="home" style="background:${state.color}"></div>`;root.firstElementChild.focus();return}
-  root.innerHTML=`<div class="wrap"><div class="titleRow">${btn('home','우체국 홈')}</div><section class="panel stack"><div class="strip"></div><h2>${names[page]}</h2><div id="ann">${announcements()}</div><div id="inner" class="stack">${page==='mail'?mail():page==='poll'?polls():camera()}</div></section></div>`;
+  root.innerHTML=`<div class="wrap"><div class="titleRow">${btn('home','우체국 홈')}</div><section class="panel stack"><div class="strip"></div><h2>${names[page]}</h2><div id="ann">${announcements()}</div><div id="inner" class="stack">${page==='mail'?mail():page==='poll'?polls():page==='gallery'?galleryList():camera()}</div></section></div>`;
 }
 
 
@@ -78,7 +79,7 @@ function adminPage(){
 function adminContent(){
   if(section==='reset')return resetPanel();
   if(section==='archive')return archivePanel();
-  if(section==='mail')return state.cards.map(c=>`<article class="item stack"><div class="between"><b>${esc(topicName(c.topic))}</b><small>${c.approved?'승인 완료':'확인 대기'} · ${esc(c.name)}</small></div><p>${esc(c.text)}</p>${c.photo?`<img loading="lazy" src="${api}?admin=1&id=${c.id}" alt="첨부 사진">`:''}<div class="row">${c.approved?'':btn('approve','승인만 하기','',c.id)}${btn('displayCard','전광판에 띄우기','primary',c.id)}</div></article>`).join('')||'<p>참가자의 엽서가 도착하면 여기에 표시됩니다.</p>';
+  if(section==='mail')return inbox();
   if(section==='topics')return `<form id="topicAdd" class="stack">${field('title','새 주제','text','','required maxlength="50"')}<button>주제 추가</button></form>${state.topics.map(t=>`<div class="item between"><span>${esc(t.title)} · ${t.open?'접수 중':'마감'}</span>${btn('toggle',t.open?'접수 종료':'다시 열기','',t.id)}</div>`).join('')}`;
   if(section==='polls'){
     if(!state.topics.some(t=>t.id===adminTopic))adminTopic=state.topics[0]?.id;
@@ -89,11 +90,89 @@ function adminContent(){
   if(section==='cheer')return `<form id="colorForm" class="stack"><p>응원 모드를 켠 참가자의 화면에 같은 색이 표시됩니다.</p>${field('color','응원봉 색상','color',state.color)}<button class="primary">응원 색상 적용</button></form>`;
   return state.users.map(u=>`<details class="item"><summary>${esc(u.name)} · ${u.age}세</summary><form data-user="${u.id}" class="stack">${field('name','로그인 이름','text',u.name,'required maxlength="32"')}${field('age','나이','number',u.age,'required min="1" max="120"')}${field('last','연락처 뒤 4자리','text',u.last,'required pattern="[0-9]{4}" maxlength="4"')}${field('password','새 비밀번호 · 재설정할 때만 입력','password','','minlength="6" maxlength="128" autocomplete="new-password"')}<button>변경 저장</button></form></details>`).join('')||'<p>아직 가입한 참가자가 없습니다.</p>';
 }
+const selectedMail=new Set();
+function inbox(){
+  const cards=state.cards, pending=cards.filter(c=>!c.approved);
+  const available=new Set(pending.map(c=>c.id));
+  for(const id of selectedMail)if(!available.has(id))selectedMail.delete(id);
+  const tools='<div class="row">'+btn('togglePending','대기 엽서 전체 선택')+
+    btn('approveBatch','선택한 엽서 일괄 승인','primary')+btn('showWall','엽서 전광판 표시')+btn('section','엽서·사진 백업','','archive')+'</div>';
+  const list=cards.map(c=>`<article class="item stack"><div class="between"><b>${esc(topicName(c.topic))}</b><small>${c.approved?'승인 완료':'확인 대기'} · ${esc(c.name)}</small></div>${!c.approved?`<label class="option"><input type="checkbox" name="approveId" value="${esc(c.id)}" ${selectedMail.has(c.id)?'checked':''}>승인할 엽서 선택</label>`:''}<p>${esc(c.text)}</p>${c.photo?`<img loading="lazy" src="${api}?admin=1&id=${encodeURIComponent(c.id)}" alt="첨부 사진">`:''}${!c.approved?btn('approve','이 엽서 승인','',c.id):''}</article>`).join('');
+  return tools+'<small id="approvalCount">대기 '+pending.length+'건 · 선택 '+selectedMail.size+'건</small>'+(list||'<p>아직 도착한 엽서가 없습니다.</p>');
+}
+function galleryList(){
+  if(!state.gallery)return '<p>엽서를 불러오고 있습니다…</p>';
+  if(!state.gallery.length)return '<p>아직 승인된 엽서가 없습니다.</p>';
+  return state.gallery.map(c=>`<details class="feed-card" data-card="${esc(c.id)}"><summary><span>${esc(c.text)}</span></summary><div class="feed-detail"><small>${esc(c.topic)}</small><p>${esc(c.text)}</p>${c.image?`<img data-photo="${esc(c.id)}" alt="엽서에 첨부한 사진">`:''}</div></details>`).join('');
+}
+function updateGallery(){
+  const host=$('#inner');if(!host)return;
+  const open=new Set([...host.querySelectorAll('details[open]')].map(el=>el.dataset.card));
+  const focus=document.activeElement?.closest('.feed-card')?.dataset.card;
+  host.innerHTML=galleryList();
+  for(const el of host.querySelectorAll('.feed-card')){
+    if(open.has(el.dataset.card))el.open=true;
+    if(el.dataset.card===focus)el.querySelector('summary').focus({preventScroll:true});
+  }
+}
+document.addEventListener('toggle',event=>{
+  const card=event.target;
+  if(!card.matches?.('.feed-card[open]'))return;
+  const image=card.querySelector('img[data-photo]');
+  if(image&&!image.hasAttribute('src'))image.src=api+'?id='+encodeURIComponent(image.dataset.photo);
+},true);
+let wallQueue=[], wallShown=[], revealTimer=0, wallScrollAfter=0;
+function stopWall(){
+  clearInterval(revealTimer);revealTimer=0;wallQueue=[];wallShown=[];
+}
+function wallCard(c,lead){
+  return `<article class="wall-card ${lead?'lead':'past'} ${c.image?'with-photo':''}"><div class="postmark">${lead?'방금 도착':esc(c.topic)}</div>${c.image?`<img ${lead?'':'loading="lazy"'} src="${api}?id=${encodeURIComponent(c.id)}" alt="엽서 사진">`:''}<p class="${[...c.text].length>45?'long-copy':''}">${esc(c.text)}</p></article>`;
+}
+function appendToWall(card){
+  const previous=wallShown.at(-1);
+  if(previous)$('#wallHistory').insertAdjacentHTML('afterbegin',wallCard(previous,false));
+  $('#wallLead').innerHTML=wallCard(card,true);
+  wallShown.push(card);
+  $('#wallCount').textContent=wallShown.length+'통';
+  $('#wallScroll').scrollTop=0;wallScrollAfter=Date.now()+4000;
+}
+function showWall(cards,animate){
+  if(!$('#wallLead')){
+    stopWall();
+    root.innerHTML=`<section class="post-wall"><header><span>2026 은행유스센터 참여자치기구 연말발표회</span><h1>UNIT 특급 우체국</h1></header><div class="wall-panels"><section><h2>오늘의 특급 엽서</h2><div id="wallLead"><p class="wall-empty">승인된 엽서를 기다리고 있습니다.</p></div></section><section><h2>도착한 엽서 <small id="wallCount">0통</small></h2><div id="wallScroll" tabindex="0" aria-label="이전 엽서 목록"><div id="wallHistory"></div></div></section></div><footer>${btn('fullscreen','전체 화면')}</footer></section>`;
+    if(!animate&&cards.length){
+      wallShown=cards.slice();
+      $('#wallLead').innerHTML=wallCard(cards.at(-1),true);
+      $('#wallHistory').innerHTML=cards.slice(0,-1).reverse().map(c=>wallCard(c,false)).join('');
+      $('#wallCount').textContent=cards.length+'통';wallScrollAfter=Date.now()+4000;
+      return;
+    }
+  }
+  const known=new Set([...wallShown,...wallQueue].map(c=>c.id));
+  wallQueue.push(...cards.filter(c=>!known.has(c.id)));
+  if(revealTimer||!wallQueue.length)return;
+  appendToWall(wallQueue.shift());
+  if(wallQueue.length)revealTimer=setInterval(()=>{
+    if(wallQueue.length)appendToWall(wallQueue.shift());
+    if(!wallQueue.length){clearInterval(revealTimer);revealTimer=0}
+  },1600);
+}
+if(mode==='screen')setInterval(()=>{
+  const pane=$('#wallScroll');if(!pane||document.hidden||Date.now()<wallScrollAfter||pane.clientHeight>=pane.scrollHeight||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+  if(pane.scrollTop+pane.clientHeight>=pane.scrollHeight-1){pane.scrollTop=0;wallScrollAfter=Date.now()+3500}
+  else {pane.scrollTop+=1;if(pane.scrollTop+pane.clientHeight>=pane.scrollHeight-1)wallScrollAfter=Date.now()+2500}
+},65);
+
 function qr(){
   try{const q=window.makeUnitQR(location.origin+'/'),n=q.getModuleCount(),c=$('#qr');c.width=c.height=(n+8)*6;const g=c.getContext('2d');g.fillStyle='white';g.fillRect(0,0,c.width,c.height);g.fillStyle='#163f34';for(let y=0;y<n;y++)for(let x=0;x<n;x++)if(q.isDark(y,x))g.fillRect((x+4)*6,(y+4)*6,6,6)}
   catch{$('#qr')?.remove()}
 }
 function screen(b){
+  if(b.kind==='wall'){
+    if(state.kind==='wall'&&state.activity!==b.activity){stopWall();root.replaceChildren()}
+    showWall(b.cards,state.kind==='idle');return;
+  }
+  stopWall();
   let title,body;
   if(b.kind==='idle'){title='UNIT 특급 우체국';body=`<div class="letter"><h2>우체국이 문을 열었습니다</h2><p>휴대폰으로 참여해 주세요.</p><canvas class="qr" id="qr" aria-label="참가자 접속 QR 코드"></canvas></div>`}
   else if(b.kind==='card'){title='엽서가 도착했습니다';body=`<article class="letter"><b>${esc(b.topic)}</b><p>${esc(b.text)}</p>${b.image?`<img src="${api}?id=${b.image}" alt="승인된 엽서 사진">`:''}</article>`}
@@ -118,7 +197,7 @@ async function refresh(force=false){
     try{state=await call('desk');admin=true}catch(e){if(e.status!==401)throw e;admin=false}
     adminPage();return;
   }
-  const prev=state;state=await call('view');
+  const prev=state;state=await call('view',{gallery:page==='gallery'});
   if(!state.me && prev.me){
     if(page==='camera')stopCam();
     if(page==='cheer'&&document.fullscreenElement)await document.exitFullscreen().catch(()=>{});
@@ -127,6 +206,7 @@ async function refresh(force=false){
   }
   if(force||!prev.me!==!state.me)participant();
   else if(state.me){
+    if(page==='gallery'&&JSON.stringify(prev.gallery)!==JSON.stringify(state.gallery))updateGallery();
     if(page==='cheer'&&$('.cheer'))$('.cheer').style.background=state.color;
     if(JSON.stringify(state.notices)!==JSON.stringify(prev.notices)&&$('#ann'))$('#ann').innerHTML=announcements();
     if(page==='poll'&&JSON.stringify(prev.polls)!==JSON.stringify(state.polls)){
@@ -141,7 +221,7 @@ async function navigate(dest){
   if(page==='camera'){cameraSeq++;stopCam()}
   if(page==='cheer'&&document.fullscreenElement)await document.exitFullscreen().catch(()=>{});
   page=dest;draftPhoto='';photoTask=null;draftId=crypto.randomUUID();
-  participant();if(dest==='camera')await startCam();
+  participant();if(dest==='gallery')await refresh(true);if(dest==='camera')await startCam();
   if(dest==='cheer'){msg('화면을 누르면 응원 모드를 종료합니다.');await document.documentElement.requestFullscreen?.().catch(()=>{})}
 }
 async function click(a,id){
@@ -163,9 +243,19 @@ async function click(a,id){
     const f=new File([await (await fetch(shot)).blob()],'UNIT-특급우체국.jpg',{type:'image/jpeg'});
     if(navigator.canShare?.({files:[f]}))await navigator.share({files:[f]});else $('#save').click();return;
   }
+  if(a==='togglePending'){
+    const boxes=[...document.querySelectorAll('[name=approveId]')];
+    const select=!boxes.every(box=>selectedMail.has(box.value));
+    for(const box of boxes){box.checked=select;if(select)selectedMail.add(box.value);else selectedMail.delete(box.value)}
+    $('#approvalCount').textContent='대기 '+boxes.length+'건 · 선택 '+selectedMail.size+'건';return;
+  }
+  if(a==='approveBatch'){
+    if(!selectedMail.size)throw Error('승인할 엽서를 먼저 선택해 주세요.');
+    await call('approveBatch',{ids:[...selectedMail]});selectedMail.clear();await refresh();msg('선택한 엽서를 승인했습니다.');return;
+  }
   if(a==='selectAll'){const boxes=[...document.querySelectorAll('[name=card]')],value=!boxes.every(el=>el.checked);boxes.forEach(el=>el.checked=value);return}
   if(a==='toggle')await call('topicToggle',{id,open:!state.topics.find(t=>t.id===id).open});
-  else if(['approve','displayCard','close','publish','displayPoll','idle','unnotice'].includes(a))await call(a,{id});
+  else if(['approve','displayCard','showWall','close','publish','displayPoll','idle','unnotice'].includes(a))await call(a,{id});
   else return;
   await refresh();msg('반영했습니다.');
 }
@@ -206,6 +296,10 @@ document.addEventListener('submit',e=>{e.preventDefault();guarded(()=>submit(e.t
 document.addEventListener('input',e=>{if(e.target.matches('#post textarea')){const v=[...e.target.value];if(v.length>100)e.target.value=v.slice(0,100).join('');$('#count').textContent=Math.min(v.length,100)+' / 100자'}});
 document.addEventListener('change',async e=>{
   const t=e.target;
+  if(t.name==='approveId'){
+    if(t.checked)selectedMail.add(t.value);else selectedMail.delete(t.value);
+    $('#approvalCount').textContent='대기 '+state.cards.filter(c=>!c.approved).length+'건 · 선택 '+selectedMail.size+'건';
+  }
   if(t.name==='source'){adminTopic=t.value;adminPage()}
   if(t.name==='delivery'){$('#when').hidden=t.value!=='later';$('[name=at]').required=t.value==='later'}
   if(t.name==='nativeCamera'&&t.files[0]){try{capture(await photoData(t.files[0]))}catch(err){msg(err.message)}}

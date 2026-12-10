@@ -51,12 +51,27 @@ function summary(s,q){
     ...(q.phase==='published'&&high>0&&counts[i]===high&&o.author?{name:must(s.users,o.author).name}:{})
   }))};
 }
+function approvedCards(s){
+  const topics=new Map(s.topics.map(t=>[t.id,t.title]));
+  return s.cards.map((card,index)=>({card,order:card.approvalOrder??index+1}))
+    .filter(entry=>entry.card.approved)
+    .sort((a,b)=>a.order-b.order)
+    .map(({card})=>({id:card.id,text:card.text,topic:topics.get(card.topic),image:card.photo?card.id:null}));
+}
+function approveCards(s,ids){
+  let sequence=Math.max(s.approvalSequence||0,s.cards.length);
+  const selected=new Set(ids);
+  for(const card of s.cards){
+    if(selected.has(card.id)&&!card.approved){
+      card.approved=true;
+      card.approvalOrder=++sequence;
+    }
+  }
+  s.approvalSequence=sequence;
+}
 function board(s){
   const b=s.board;
-  if(b.kind==='card'){
-    const c=must(s.cards,b.id);
-    return {kind:b.kind,text:c.text,topic:must(s.topics,c.topic).title,image:c.photo?c.id:null};
-  }
+  if(b.kind==='wall'||b.kind==='card')return {kind:'wall',activity:currentActivity(s),cards:approvedCards(s)};
   if(b.kind==='poll')return {kind:'poll',poll:summary(s,must(s.polls,b.id))};
   return {kind:'idle'};
 }
@@ -70,7 +85,7 @@ function desk(s){
     cards:s.cards.map(c=>({...c,name:must(s.users,c.author).name})).reverse(),
     users:s.users.map(({id,name,age,last})=>({id,name,age,last})),polls:s.polls.map(q=>summary(s,q)).reverse()};
 }
-const admins=new Set(['desk','resetActivity','cleanActivity','userEdit','topicAdd','topicToggle','approve','displayCard','pollCreate','close','publish','displayPoll','idle','notice','unnotice','color']);
+const admins=new Set(['desk','resetActivity','cleanActivity','userEdit','topicAdd','topicToggle','approve','approveBatch','showWall','displayCard','pollCreate','close','publish','displayPoll','idle','notice','unnotice','color']);
 const privateUser=new Set(['post','vote']);
 const key='event-authenticated-v2';
 const initialActivity='original';
@@ -110,7 +125,7 @@ async function run(store,secret,token,act,p){
     let session;
     switch(act){
       case 'board': return {data:board(s)};
-      case 'view': return {data:{...(user?view(s,user):{me:null}),activity}};
+      case 'view': return {data:{...(user?view(s,user):{me:null}),...(user&&p.gallery===true?{gallery:approvedCards(s).reverse()}:{}),activity}};
       case 'desk': return {data:{...desk(s),activity,revision:old?.etag||'empty',cleanupPending:Boolean(s.cleanup)}};
       case 'resetActivity':{
         if(s.cleanup)fail('먼저 이전 사진 정리를 완료해 주세요.',409);
@@ -131,7 +146,7 @@ async function run(store,secret,token,act,p){
       }
       case 'image':{
         const c=must(s.cards,p.id);
-        if(!c.photo||(auth?.who!=='admin'&&!(c.approved&&s.board.kind==='card'&&s.board.id===c.id)))fail('표시할 사진이 없습니다.',404);
+        if(!c.photo||(auth?.who!=='admin'&&!(c.approved&&(user||s.board.kind==='wall'||s.board.kind==='card'))))fail('표시할 사진이 없습니다.',404);
         const bytes=await store.get(photoPrefix(activity)+c.photo,{type:'arrayBuffer'});
         if(!bytes)fail('사진을 찾을 수 없습니다.',404);
         return {image:bytes};
@@ -180,8 +195,18 @@ async function run(store,secret,token,act,p){
         s.topics.push({id:randomUUID(),title,open:true});break;
       }
       case 'topicToggle':must(s.topics,p.id).open=p.open===true;break;
-      case 'approve':must(s.cards,p.id).approved=true;break;
-      case 'displayCard':must(s.cards,p.id).approved=true;s.board={kind:'card',id:p.id};break;
+      case 'approve':
+      case 'approveBatch':
+      case 'displayCard':{
+        const ids=act==='approveBatch'?p.ids:[p.id];
+        if(!Array.isArray(ids)||!ids.length)fail('승인할 엽서를 선택해 주세요.');
+        const known=new Set(s.cards.map(c=>c.id));
+        if(ids.some(id=>!known.has(id)))fail('엽서 목록을 새로 확인해 주세요.',409);
+        approveCards(s,ids);
+        if(act==='displayCard'||s.board.kind!=='poll')s.board={kind:'wall'};
+        break;
+      }
+      case 'showWall':s.board={kind:'wall'};break;
       case 'pollCreate':{
         const title=str(p.title,80);
         let options;
